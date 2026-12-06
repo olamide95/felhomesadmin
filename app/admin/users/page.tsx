@@ -1,184 +1,75 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
-import { collection, onSnapshot, orderBy, query, doc, updateDoc, serverTimestamp } from 'firebase/firestore';
-import { Users, Search, Loader2, ShieldOff } from 'lucide-react';
-import { toast } from 'sonner';
-import { db } from '@/lib/firebase';
-import { Paths, formatDate, formatCompactNaira } from '@/lib/constants';
+import { useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { limit, orderBy } from 'firebase/firestore';
+import { Users } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
-import { EmptyState } from '@/components/shared/empty-state';
 import { StatusBadge } from '@/components/shared/status-badge';
-import { ValidationWarningDialog } from '@/components/shared/validation-warning-dialog';
-import { Card, CardContent } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { EmptyState } from '@/components/shared/empty-state';
+import { DataTable, type Column } from '@/components/data-table';
+import { StatCard } from '@/components/stat-card';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useFirestoreQuery } from '@/hooks/use-firestore-query';
+import { useCount } from '@/hooks/use-stats';
 import { useAuth } from '@/lib/auth';
+import { date, num, toDate } from '@/lib/format';
 
-interface AppUser {
-  id: string;
-  fullName?: string;
-  email?: string;
-  phone?: string;
-  registrationFeePaid?: boolean;
-  accountActive?: boolean;
-  suspended?: boolean;
-  sponsorUid?: string;
-  sponsorCode?: string;
-  createdAt?: { seconds: number };
-}
+export interface Member { id: string; fullName?: string; email?: string; phone?: string; referralCode?: string; sponsorCode?: string; registrationFeePaid?: boolean; suspended?: boolean; createdAt?: any }
 
-export default function UsersPage() {
-  const { permissions } = useAuth();
-  const [users, setUsers] = useState<AppUser[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState('all');
-  const [suspendTarget, setSuspendTarget] = useState<AppUser | null>(null);
-  const [working, setWorking] = useState(false);
+const stateOf = (m: Member) => (m.suspended ? 'suspended' : m.registrationFeePaid ? 'active' : 'pending_payment');
 
-  useEffect(() => {
-    const unsub = onSnapshot(
-      query(collection(db, Paths.users), orderBy('createdAt', 'desc')),
-      snap => {
-        setUsers(snap.docs.map(d => ({ id: d.id, ...d.data() } as AppUser)));
-        setLoading(false);
-      },
-      err => { toast.error(err.message); setLoading(false); }
-    );
-    return () => unsub();
-  }, []);
+export default function MembersPage() {
+  const router = useRouter();
+  const { can } = useAuth();
+  const [tab, setTab] = useState('all');
+  const { docs, loading, error } = useFirestoreQuery<Member>('users', [orderBy('createdAt', 'desc'), limit(3000)]);
+  const total = useCount('users', [], 'total');
+  const rows = useMemo(() => (tab === 'all' ? docs : docs.filter((m) => stateOf(m) === tab)), [docs, tab]);
+  const active = docs.filter((m) => m.registrationFeePaid && !m.suspended).length;
 
-  const filtered = useMemo(() => {
-    let list = users;
-    if (filter === 'paid') list = list.filter(u => u.registrationFeePaid);
-    if (filter === 'unpaid') list = list.filter(u => !u.registrationFeePaid);
-    if (filter === 'suspended') list = list.filter(u => u.suspended);
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      list = list.filter(u =>
-        [u.fullName, u.email, u.phone, u.id]
-          .filter(Boolean).some(v => String(v).toLowerCase().includes(q))
-      );
-    }
-    return list;
-  }, [users, search, filter]);
-
-  async function toggleSuspend() {
-    if (!suspendTarget) return;
-    setWorking(true);
-    try {
-      const nowSuspended = !suspendTarget.suspended;
-      await updateDoc(doc(db, Paths.users, suspendTarget.id), {
-        suspended: nowSuspended,
-        accountActive: !nowSuspended,
-        updatedAt: serverTimestamp(),
-      });
-      toast.success(nowSuspended ? 'User suspended' : 'User reinstated');
-      setSuspendTarget(null);
-    } catch (e: any) {
-      toast.error(e.message ?? 'Failed');
-    } finally {
-      setWorking(false);
-    }
-  }
+  const columns: Column<Member>[] = [
+    {
+      key: 'name', header: 'Member', sortValue: (m) => m.fullName ?? '',
+      cell: (m) => (
+        <div className="flex items-center gap-3">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-navy-soft text-xs font-bold text-navy">{(m.fullName ?? m.email ?? '?').slice(0, 2).toUpperCase()}</span>
+          <div className="min-w-0"><p className="truncate font-semibold">{m.fullName || '—'}</p><p className="truncate text-xs text-muted-foreground">{m.email}</p></div>
+        </div>
+      ),
+    },
+    { key: 'phone', header: 'Phone', hideBelow: 'md', sortValue: (m) => m.phone ?? '', cell: (m) => <span className="text-sm">{m.phone || '—'}</span> },
+    { key: 'code', header: 'Referral code', hideBelow: 'lg', sortValue: (m) => m.referralCode ?? '', cell: (m) => <span className="font-mono text-xs">{m.referralCode}</span> },
+    { key: 'sponsor', header: 'Sponsor', hideBelow: 'lg', sortValue: (m) => m.sponsorCode ?? '', cell: (m) => <span className="font-mono text-xs text-muted-foreground">{m.sponsorCode || '—'}</span> },
+    { key: 'state', header: 'Status', sortValue: stateOf, cell: (m) => <StatusBadge status={stateOf(m) === 'pending_payment' ? 'pending' : stateOf(m)} /> },
+    { key: 'joined', header: 'Joined', hideBelow: 'sm', sortValue: (m) => toDate(m.createdAt)?.getTime() ?? 0, cell: (m) => <span className="text-xs text-muted-foreground">{date(m.createdAt)}</span>, csv: (m) => toDate(m.createdAt)?.toISOString() },
+  ];
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Users"
-        description={`${users.length.toLocaleString()} registered account${users.length !== 1 ? 's' : ''}`}
-      />
-
-      <div className="flex flex-col gap-3 sm:flex-row">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-          <Input placeholder="Search by name, email or phone…" value={search}
-            onChange={e => setSearch(e.target.value)} className="pl-9" />
-        </div>
-        <Select value={filter} onValueChange={(v) => { if (v !== null) setFilter(v) }}>
-          <SelectTrigger className="w-full sm:w-[180px]"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All users</SelectItem>
-            <SelectItem value="paid">Reg fee paid</SelectItem>
-            <SelectItem value="unpaid">Fee pending</SelectItem>
-            <SelectItem value="suspended">Suspended</SelectItem>
-          </SelectContent>
-        </Select>
+      <PageHeader title="Members" description="Everyone who has signed up in the Felhomes app. Open a member to see their wallet, transactions and withdrawals." />
+      <div className="grid gap-4 sm:grid-cols-3">
+        <StatCard label="Total members" value={total == null ? '—' : num(total)} icon={Users} loading={total == null} />
+        <StatCard label="Active (fee paid)" value={num(active)} hint="of the latest loaded" loading={loading} />
+        <StatCard label="Awaiting activation" value={num(docs.filter((m) => !m.registrationFeePaid && !m.suspended).length)} loading={loading} />
       </div>
-
-      <Card>
-        <CardContent className="p-0">
-          {loading ? (
-            <div className="flex justify-center py-16"><Loader2 className="h-5 w-5 animate-spin text-slate-400" /></div>
-          ) : filtered.length === 0 ? (
-            <div className="p-8"><EmptyState icon={Users} title="No users found" message="Try adjusting your search or filter." /></div>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>User</TableHead>
-                  <TableHead>Phone</TableHead>
-                  <TableHead>Registered</TableHead>
-                  <TableHead>Reg fee</TableHead>
-                  <TableHead>Status</TableHead>
-                  {permissions?.canSuspendUsers && <TableHead className="text-right">Actions</TableHead>}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filtered.map(u => (
-                  <TableRow key={u.id} className="hover:bg-muted/40">
-                    <TableCell>
-                      <div className="flex items-center gap-2.5">
-                        <div className="h-8 w-8 rounded-full bg-[#C89B3C]/10 flex items-center justify-center text-xs font-bold text-[#C89B3C] shrink-0">
-                          {(u.fullName ?? u.email ?? 'U').slice(0, 2).toUpperCase()}
-                        </div>
-                        <div>
-                          <p className="text-sm font-semibold text-slate-800">{u.fullName ?? '—'}</p>
-                          <p className="text-xs text-slate-400">{u.email}</p>
-                        </div>
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-sm text-slate-600">{u.phone ?? '—'}</TableCell>
-                    <TableCell className="text-xs text-slate-500">{formatDate(u.createdAt)}</TableCell>
-                    <TableCell>
-                      <StatusBadge status={u.registrationFeePaid ? 'paid' : 'pending'} />
-                    </TableCell>
-                    <TableCell>
-                      <StatusBadge status={u.suspended ? 'suspended' : 'active'} />
-                    </TableCell>
-                    {permissions?.canSuspendUsers && (
-                      <TableCell className="text-right">
-                        <Button variant="ghost" size="sm"
-                          className={u.suspended ? 'text-green-600 hover:text-green-700' : 'text-red-500 hover:text-red-700'}
-                          onClick={() => setSuspendTarget(u)}>
-                          <ShieldOff className="h-3.5 w-3.5 mr-1" />
-                          {u.suspended ? 'Reinstate' : 'Suspend'}
-                        </Button>
-                      </TableCell>
-                    )}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
-
-      <ValidationWarningDialog
-        open={!!suspendTarget}
-        onOpenChange={o => { if (!o) setSuspendTarget(null); }}
-        title={suspendTarget?.suspended ? 'Reinstate user?' : 'Suspend user?'}
-        description={suspendTarget?.suspended
-          ? `${suspendTarget?.fullName ?? suspendTarget?.email} will regain access to the app.`
-          : `${suspendTarget?.fullName ?? suspendTarget?.email} will lose all access. They cannot log in or transact.`}
-        confirmLabel={suspendTarget?.suspended ? 'Yes, reinstate' : 'Yes, suspend'}
-        confirmVariant={suspendTarget?.suspended ? 'default' : 'destructive'}
-        onConfirm={toggleSuspend}
-        loading={working}
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList>
+          <TabsTrigger value="all">All</TabsTrigger>
+          <TabsTrigger value="active">Active</TabsTrigger>
+          <TabsTrigger value="pending_payment">Not activated</TabsTrigger>
+          <TabsTrigger value="suspended">Suspended</TabsTrigger>
+        </TabsList>
+      </Tabs>
+      <DataTable
+        rows={rows} columns={columns} getId={(m) => m.id} loading={loading} error={error}
+        onRowClick={(m) => router.push(`/admin/users/${m.id}`)}
+        search={(m) => `${m.fullName} ${m.email} ${m.phone} ${m.referralCode} ${m.sponsorCode} ${m.id}`}
+        searchPlaceholder="Name, email, phone, referral code"
+        exportName={`felhomes-members-${tab}`}
+        canExport={can('reports.export')}
+        empty={<EmptyState icon={Users} title="No members" message="Nothing matches." />}
+        footer={docs.length >= 3000 ? <span className="text-warning">Showing the newest 3,000 members. Use search with an exact email for older accounts.</span> : undefined}
       />
     </div>
   );

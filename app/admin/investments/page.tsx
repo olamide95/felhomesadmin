@@ -111,7 +111,7 @@ export default function InvestmentsPage() {
                     <TableCell>
                       <div className="flex items-center gap-2">
                         <div className="h-1.5 w-20 rounded-full bg-slate-100">
-                          <div className="h-full rounded-full bg-[#C89B3C]" style={{ width: `${progressPct(item)}%` }} />
+                          <div className="h-full rounded-full bg-[#C49A2E]" style={{ width: `${progressPct(item)}%` }} />
                         </div>
                         <span className="text-xs text-slate-500">{progressPct(item)}%</span>
                       </div>

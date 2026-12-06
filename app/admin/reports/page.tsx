@@ -16,7 +16,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/lib/auth';
 
-const GOLD = '#C89B3C';
+const GOLD = '#C49A2E';
 const NAVY = '#1e3a5f';
 const COLORS = [GOLD, NAVY, '#60a5fa', '#34d399', '#f472b6', '#a78bfa', '#fb923c'];
 
@@ -148,7 +148,7 @@ export default function ReportsPage() {
       {/* Summary cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {[
-          { label: 'Total Users', value: totals.users.toLocaleString(), icon: Users, color: 'text-[#C89B3C]', bg: 'bg-[#C89B3C]/10' },
+          { label: 'Total Users', value: totals.users.toLocaleString(), icon: Users, color: 'text-[#C49A2E]', bg: 'bg-[#C49A2E]/10' },
           { label: 'Properties', value: totals.properties.toLocaleString(), icon: Home, color: 'text-blue-600', bg: 'bg-blue-50' },
           { label: 'Total Deposits', value: formatCompactNaira(totals.deposits), icon: Wallet, color: 'text-green-600', bg: 'bg-green-50' },
           { label: 'Total Withdrawals', value: formatCompactNaira(totals.withdrawals), icon: TrendingUp, color: 'text-red-600', bg: 'bg-red-50' },

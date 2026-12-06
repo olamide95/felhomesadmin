@@ -12,6 +12,8 @@ import {
 import { db, auth } from '@/lib/firebase';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
+import { useAuth } from '@/lib/auth';
+import { callFn } from '@/lib/functions';
 import { ValidationWarningDialog } from '@/components/shared/validation-warning-dialog';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -76,11 +78,13 @@ function formatDate(ts: { seconds: number } | null | undefined): string {
 }
 
 const PLATFORM_UID = '_platform';
-const REFERRER_SHARE = 0.05;
 
 export default function RtoDetailPage() {
+  const { can } = useAuth();
+  const canManage = can('rto.manage');
   const { id } = useParams<{ id: string }>();
   const [app, setApp] = useState<RtoApp | null>(null);
+  const paysCommission = !!app?.sponsorUid && app.sponsorUid !== PLATFORM_UID && app.sponsorUid !== app.uid;
   const [loading, setLoading] = useState(true);
   const [adminNote, setAdminNote] = useState('');
   const [rejectionReason, setRejectionReason] = useState('');
@@ -113,116 +117,10 @@ export default function RtoDetailPage() {
 
   async function handleApprove() {
     if (!app) return;
-    const admin = auth.currentUser;
-    if (!admin) {
-      toast.error('You must be signed in.');
-      return;
-    }
-
     setProcessing(true);
     try {
-      await runTransaction(db, async (txn) => {
-        const appRef = doc(db, 'rent_to_own_applications', app.id);
-        const appSnap = await txn.get(appRef);
-        if (!appSnap.exists()) throw new Error('Application not found.');
-        const cur = appSnap.data();
-        if (cur.status !== 'pending') {
-          throw new Error(`Already ${cur.status}.`);
-        }
-
-        // Read property
-        const propRef = doc(db, 'properties', app.propertyId);
-        const propSnap = await txn.get(propRef);
-        if (!propSnap.exists()) throw new Error('Property missing.');
-
-        // Read sponsor + wallet if applicable
-        const sponsorUid = app.sponsorUid;
-        const payReferral =
-          sponsorUid &&
-          sponsorUid.length > 0 &&
-          sponsorUid !== PLATFORM_UID &&
-          sponsorUid !== app.uid;
-
-        let sponsorWalletRef: any = null;
-        let sponsorWalletSnap: any = null;
-        let sponsorUserSnap: any = null;
-        if (payReferral) {
-          sponsorWalletRef = doc(db, 'wallets', sponsorUid!);
-          sponsorWalletSnap = await txn.get(sponsorWalletRef);
-          sponsorUserSnap = await txn.get(doc(db, 'users', sponsorUid!));
-        }
-
-        // Update app
-        txn.update(appRef, {
-          status: 'active',
-          approvedAt: serverTimestamp(),
-          adminNote: adminNote.trim() || null,
-        });
-
-        // Update property
-        txn.update(propRef, {
-          availability: 'sold_rto',
-          soldToUid: app.uid,
-          soldAt: serverTimestamp(),
-        });
-
-        // Pay referrer if eligible
-        if (payReferral && sponsorWalletSnap) {
-          const refActive =
-            (sponsorUserSnap?.data()?.accountActive as boolean) ?? true;
-          const refSuspended =
-            (sponsorUserSnap?.data()?.suspended as boolean) ?? false;
-
-          if (refActive && !refSuspended) {
-            const commission = app.deposit * REFERRER_SHARE;
-            const prevBalance =
-              (sponsorWalletSnap.data()?.balance as number) ?? 0;
-            const prevReferral =
-              (sponsorWalletSnap.data()?.referralEarnings as number) ?? 0;
-            const prevTotal =
-              (sponsorWalletSnap.data()?.totalEarnings as number) ?? 0;
-
-            if (sponsorWalletSnap.exists()) {
-              txn.update(sponsorWalletRef, {
-                balance: prevBalance + commission,
-                referralEarnings: prevReferral + commission,
-                totalEarnings: prevTotal + commission,
-                updatedAt: serverTimestamp(),
-              });
-            } else {
-              txn.set(sponsorWalletRef, {
-                balance: commission,
-                referralEarnings: commission,
-                sponsorEarnings: 0,
-                investmentReturns: 0,
-                salesEarnings: 0,
-                totalEarnings: commission,
-                pendingWithdrawals: 0,
-                updatedAt: serverTimestamp(),
-              });
-            }
-
-            const txRef = doc(db, 'transactions', `rto_referral_${app.id}`);
-            txn.set(txRef, {
-              uid: sponsorUid,
-              kind: 'referralCommission',
-              direction: 'credit',
-              status: 'completed',
-              amount: commission,
-              title: 'Rent-to-Own Referral Commission',
-              description: `New RTO buyer on ${app.propertyTitle}`,
-              metadata: {
-                applicationId: app.id,
-                buyerUid: app.uid,
-                propertyId: app.propertyId,
-              },
-              createdAt: serverTimestamp(),
-            });
-          }
-        }
-      });
-
-      toast.success('Application approved and property marked sold.');
+      const r = await callFn<{ commission: number }>('adminApproveRentToOwn', { id: app.id, note: adminNote.trim() });
+      toast.success(r?.commission ? `Approved — ${r.commission.toLocaleString('en-NG', { style: 'currency', currency: 'NGN' })} commission paid to sponsor.` : 'Application approved and property marked sold.');
       setShowApproveConfirm(false);
       setAdminNote('');
     } catch (e: any) {
@@ -556,10 +454,13 @@ export default function RtoDetailPage() {
                   onChange={(e) => setAdminNote(e.target.value)}
                   rows={2}
                 />
+                {paysCommission && !can('wallets.credit') && (
+                  <p className="text-xs text-muted-foreground">This approval pays the sponsor a 5% commission, so a Super Admin must approve it.</p>
+                )}
                 <Button
                   className="w-full bg-green-600 hover:bg-green-700"
                   onClick={() => setShowApproveConfirm(true)}
-                  disabled={processing}
+                  disabled={processing || !canManage || (paysCommission && !can('wallets.credit'))}
                 >
                   <CheckCircle2 className="h-4 w-4 mr-2" />
                   Approve
@@ -577,7 +478,7 @@ export default function RtoDetailPage() {
                     className="w-full border-red-200 text-red-700 hover:bg-red-50"
                     onClick={() => setShowRejectConfirm(true)}
                     disabled={
-                      processing || rejectionReason.trim().length < 3
+                      processing || !canManage || rejectionReason.trim().length < 3
                     }
                   >
                     <XCircle className="h-4 w-4 mr-2" />
@@ -613,7 +514,7 @@ export default function RtoDetailPage() {
                   variant="outline"
                   className="w-full border-red-200 text-red-700 hover:bg-red-50"
                   onClick={() => setShowForfeitConfirm(true)}
-                  disabled={processing || forfeitReason.trim().length < 3}
+                  disabled={processing || !canManage || forfeitReason.trim().length < 3}
                 >
                   Cancel with forfeit
                 </Button>

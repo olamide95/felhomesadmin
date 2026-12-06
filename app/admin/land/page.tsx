@@ -108,7 +108,7 @@ export default function LandPage() {
                   <TableHead className="text-right">Price</TableHead>
                   <TableHead>Listed</TableHead>
                   <TableHead>Status</TableHead>
-                  {permissions?.canApproveProperties && <TableHead className="text-right">Actions</TableHead>}
+                  {permissions?.canManageInvestments && <TableHead className="text-right">Actions</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -133,7 +133,7 @@ export default function LandPage() {
                     <TableCell className="text-right font-semibold text-sm">{formatCompactNaira(item.price)}</TableCell>
                     <TableCell className="text-xs text-slate-500">{formatDate(item.createdAt)}</TableCell>
                     <TableCell><StatusBadge status={item.status} /></TableCell>
-                    {permissions?.canApproveProperties && (
+                    {permissions?.canManageInvestments && (
                       <TableCell className="text-right">
                         {item.status === 'pending' && (
                           <Button size="sm" variant="ghost"

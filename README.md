@@ -1,147 +1,46 @@
-# Felhomes Admin Dashboard v2
+# Felhomes Console — staff dashboard + vendor portal
 
-Complete rebuild with role-based access, live charts, all features, and the Felhomes logo.
+Next.js 14 (App Router) · Firebase · Tailwind. Two apps in one:
 
-## What's in this drop
+| Path | Who | What |
+|---|---|---|
+| `/admin/*` | Felhomes staff | Overview, revenue, users, withdrawals (bank CSV), payments, receipts, transactions, vendors, products, orders, vendor payouts, rent-to-own, mortgages, build/land, support, staff & roles, audit log, settings |
+| `/vendor/*` | Vendors | Sign-up → pay onboarding fee (Paystack) → review → dashboard, products, orders, earnings & payouts, store settings |
 
-### App pages (24 total)
-| Route | Page | Key features |
-|-------|------|-------------|
-| `/admin` | Dashboard | Platform balance, all stats, charts, pending alerts, recent activity |
-| `/admin/login` | Login | Dark branded login with logo |
-| `/admin/reports` | Reports | User growth, tx volume, property pipeline, RTO pipeline charts |
-| `/admin/properties` | Properties | Approve/reject with reason, image preview, category filter |
-| `/admin/withdrawals` | Withdrawals | Mark paid with bank ref, reject & auto-refund, copy account number |
-| `/admin/payment-verifications` | Receipts | View receipt image, approve & credit wallet, reject with reason |
-| `/admin/iou` | IOU | Approve & auto-disburse to wallet, reject, repayment schedule |
-| `/admin/rent-to-own` | RTO listing | Filter by status, pending count badge |
-| `/admin/rent-to-own/[id]` | RTO detail | Approve (pays referral), reject (refunds deposit), forfeit |
-| `/admin/mortgages` | Mortgages | Stage filter, in-progress count |
-| `/admin/mortgages/[id]` | Mortgage detail | Stage advance + note, auto-refund on bankDeclined |
-| `/admin/users` | Users | Search, suspend/reinstate, registration fee status |
-| `/admin/support` | Support chat | Two-pane inbox, real-time messages, keyboard send |
-| `/admin/notifications` | Notifications | Compose + send push to all/filtered users, broadcast history |
-| `/admin/investments` | Investments | Progress bars, return rates, participant counts |
-| `/admin/build` | Build projects | Build With Me / Build For Me approval |
-| `/admin/jv` | Joint ventures | Director escalation warning, approve flow |
-| `/admin/land` | Land plots | Approve/reject, image preview |
-| `/admin/vendors` | Vendors | Add/edit vendors, suspend/activate |
-| `/admin/products` | Products | Manage marketplace products |
-| `/admin/roles` | Roles & Admins | Add/remove staff, change roles (Super Admin only) |
-| `/admin/settings` | Settings | All business rules (Super Admin only) |
+## Roles & privileges
+39 permissions, 7 built-in roles (Super admin, Admin, Finance, Operations, Marketplace, Support, Viewer) plus unlimited custom roles (Staff → Roles). Sidebar, pages, buttons, Firestore rules and every Cloud Function check the same permission keys. Every staff action is written to the audit log.
 
-### Shared components
-- `StatusBadge` — colour-coded badge for every status value across the platform
-- `PageHeader` — consistent title + description + optional action button
-- `EmptyState` — illustrated empty states
-- `ValidationWarningDialog` — confirmation dialog before irreversible actions
+## Deploy
+Rules, indexes, storage rules and functions live in the **felhomes** (Flutter) project — the single source of truth. This repo has no rules of its own.
 
-### Role-based permissions
-Four roles with fine-grained permissions:
-- **Super Admin** — everything including roles and settings
-- **Admin** — all operations except roles and settings
-- **Moderator** — approve/reject content and payments; no user management
-- **Viewer** — read-only
-
----
-
-## Setup
-
-### 1. Install dependencies
 ```bash
-npm install
+# 1. backend (from the felhomes project)
+cd felhomes/functions && npm ci && npm run build && cd ..
+firebase functions:secrets:set PAYSTACK_SECRET_KEY   # if not already set
+firebase deploy --only functions,firestore:rules,firestore:indexes,storage
 ```
+When prompted for `WEB_APP_ORIGINS`, enter the console's domain(s), comma-separated, e.g. `https://console.felhomes.com,http://localhost:3000`. Paystack only returns vendors to these origins.
 
-### 2. Add shadcn/ui components (if not already installed)
+Accept the Storage "cross-service rules" prompt (storage rules read Firestore to check staff permissions).
+
 ```bash
-npx shadcn@latest add alert-dialog dialog select label input textarea button card badge table
+# 2. console
+cp .env.example .env.local     # optional; defaults point at felhomes
+npm ci && npm run build && npm start     # or deploy to Vercel / Firebase Hosting
 ```
 
-### 3. Add your Firebase config
-Create or update `lib/firebase.ts`:
-```ts
-import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+## First-time setup
+1. **Bootstrap the first super admin** — create the user in Firebase Auth, then in Firestore create `admins/{uid}`:
+   `{ email, name, roleId: "super_admin", status: "active" }`. Sign in at `/login`; permissions sync automatically.
+2. Add the rest of your team from **Staff** (they get a password-set link).
+3. **Settings → Maintenance → Rebuild analytics** once, to backfill revenue charts from history. After that, triggers keep it live.
+4. Settings → Marketplace: onboarding fee, commission %, auto-approve vendors, product approval, minimum payout.
+5. Share `https://<console-domain>/vendor/signup` with vendors.
 
-const firebaseConfig = {
-  // your config here
-};
+## Vendor money flow
+Buyer pays → order is split per vendor → vendor accepts / dispatches / delivers → on delivery, net (minus commission) moves to the vendor's available balance and commission to platform revenue → vendor requests payout → Finance marks it paid (with reference) or rejects (funds return). Cancellations refund the buyer's wallet and restock.
 
-const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-export const db = getFirestore(app);
-```
-
-### 4. Copy the logo
-Put `logo.png` in your `public/` folder.
-
-### 5. Wrap your app with AuthProvider
-In `app/layout.tsx`:
-```tsx
-import { AuthProvider } from '@/lib/auth';
-export default function RootLayout({ children }) {
-  return (
-    <html>
-      <body>
-        <AuthProvider>
-          {children}
-        </AuthProvider>
-      </body>
-    </html>
-  );
-}
-```
-
-### 6. Add Sonner toast provider
-In `app/layout.tsx`:
-```tsx
-import { Toaster } from 'sonner';
-// inside body:
-<Toaster position="top-right" richColors />
-```
-
-### 7. Run
-```bash
-npm run dev
-```
-
----
-
-## Firestore: add first Super Admin
-
-In Firebase Console, create a document at `admins/{your-firebase-uid}`:
-```json
-{
-  "email": "you@felhomes.com",
-  "displayName": "Your Name",
-  "role": "super_admin",
-  "createdAt": "<server timestamp>"
-}
-```
-
-Then log in. The role management page lets you add all other staff from there.
-
----
-
-## Files not included (copy from your existing project)
-- `lib/firebase.ts` — your Firebase config
-- `lib/utils.ts` — shadcn `cn()` helper
-- `components/ui/*` — shadcn/ui components
-- `tailwind.config.ts` / `globals.css` — your Tailwind setup
-- `app/layout.tsx` (root) — needs AuthProvider + Toaster added
-
----
-
-## Changes from v1
-- Full logo integration (top of sidebar + login page + loading screen)
-- Role-based permissions system with 4 tiers
-- All-new main dashboard with 12 stat cards, 4 charts, pending alerts banner, platform balance
-- Reports page with user growth, tx volume, property pipeline, RTO pipeline charts
-- Notifications page — compose and send push notifications
-- Settings page — all business rules editable by Super Admin
-- Support chat fully rebuilt as two-pane inbox
-- Roles & Admins management page
-- All existing pages ported with consistent styling
-- Mobile-responsive sidebar with hamburger menu
-- Dark branded login page
+## Known limitations (backend, pre-existing in the mobile app)
+- The `wallets` rule still lets signed-in users write; property, rental, rent-to-own and mortgage flows credit wallets from the client. Moving these into Cloud Functions is the next hardening step.
+- A rejected vendor's onboarding fee is not refunded automatically (refund it in Paystack and note it on the vendor).
+- Vendor earnings release immediately on "delivered"; there is no holding period yet.

@@ -79,8 +79,8 @@ export default function NotificationsPage() {
         <Card>
           <CardHeader>
             <div className="flex items-center gap-2">
-              <div className="rounded-lg bg-[#C89B3C]/10 p-1.5">
-                <Megaphone className="h-4 w-4 text-[#C89B3C]" />
+              <div className="rounded-lg bg-[#C49A2E]/10 p-1.5">
+                <Megaphone className="h-4 w-4 text-[#C49A2E]" />
               </div>
               <div>
                 <CardTitle className="text-sm font-semibold">Send notification</CardTitle>
@@ -126,8 +126,8 @@ export default function NotificationsPage() {
               <div className="rounded-xl border border-slate-200 bg-slate-900 p-4">
                 <p className="text-[10px] font-semibold text-slate-400 mb-2 uppercase tracking-wide">Preview</p>
                 <div className="flex items-start gap-2.5">
-                  <div className="h-8 w-8 rounded-xl bg-[#C89B3C]/20 flex items-center justify-center shrink-0">
-                    <Bell className="h-4 w-4 text-[#C89B3C]" />
+                  <div className="h-8 w-8 rounded-xl bg-[#C49A2E]/20 flex items-center justify-center shrink-0">
+                    <Bell className="h-4 w-4 text-[#C49A2E]" />
                   </div>
                   <div>
                     <p className="text-sm font-semibold text-white">{title}</p>
@@ -138,7 +138,7 @@ export default function NotificationsPage() {
             )}
 
             <Button onClick={send} disabled={sending || !title.trim() || !body.trim()}
-              className="w-full bg-[#C89B3C] hover:bg-[#b08832] text-white">
+              className="w-full bg-[#C49A2E] hover:bg-[#B88F28] text-white">
               {sending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}
               Send to {audience === 'all' ? 'all users' : audience}
             </Button>

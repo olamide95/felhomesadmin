@@ -20,6 +20,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useAuth } from '@/lib/auth';
+import { callFn } from '@/lib/functions';
 
 interface IouApplication {
   id: string;
@@ -39,7 +40,8 @@ interface IouApplication {
 }
 
 export default function IouPage() {
-  const { permissions } = useAuth();
+  const { permissions, can } = useAuth();
+  const canCredit = can('wallets.credit');
   const [items, setItems] = useState<IouApplication[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('pending');
@@ -74,42 +76,7 @@ export default function IouPage() {
     if (!approveTarget) return;
     setWorking(true);
     try {
-      await runTransaction(db, async txn => {
-        const appRef = doc(db, Paths.iouApplications, approveTarget.id);
-        const appSnap = await txn.get(appRef);
-        if (!appSnap.exists()) throw new Error('Application not found');
-        const data = appSnap.data();
-        if (data.status !== 'pending') throw new Error('Already processed');
-
-        const uid = data.uid as string;
-        const amount = (data.amountRequested as number) ?? 0;
-
-        // Credit wallet
-        const walletRef = doc(db, Paths.wallets, uid);
-        const walletSnap = await txn.get(walletRef);
-        const prev = (walletSnap.data()?.balance ?? 0) as number;
-        if (walletSnap.exists()) {
-          txn.update(walletRef, { balance: prev + amount, updatedAt: serverTimestamp() });
-        } else {
-          txn.set(walletRef, {
-            balance: amount, totalEarnings: 0, referralEarnings: 0,
-            sponsorEarnings: 0, investmentReturns: 0, salesEarnings: 0,
-            pendingWithdrawals: 0, updatedAt: serverTimestamp(),
-          });
-        }
-
-        // Log disbursement
-        const txRef = doc(db, Paths.transactions, `iou_disburse_${approveTarget.id}`);
-        txn.set(txRef, {
-          uid, kind: 'iouDisbursement', direction: 'credit', status: 'completed',
-          amount, title: 'IOU Disbursement',
-          description: `IOU approved — ${data.repaymentMonths ?? 12} months repayment`,
-          metadata: { iouId: approveTarget.id },
-          createdAt: serverTimestamp(),
-        });
-
-        txn.update(appRef, { status: 'approved', approvedAt: serverTimestamp(), amountApproved: amount });
-      });
+      await callFn('adminApproveIou', { id: approveTarget.id });
       toast.success('IOU approved — wallet credited');
       setApproveTarget(null);
     } catch (e: any) {
@@ -208,6 +175,8 @@ export default function IouPage() {
                           <div className="flex items-center justify-end gap-1">
                             <Button size="sm" variant="ghost"
                               className="text-green-600 hover:bg-green-50 h-7 px-2 text-xs"
+                              disabled={!canCredit}
+                              title={canCredit ? undefined : 'Disbursing an IOU credits a wallet — Super Admin only'}
                               onClick={() => setApproveTarget(item)}>
                               <CheckCircle2 className="h-3.5 w-3.5 mr-1" />Approve
                             </Button>

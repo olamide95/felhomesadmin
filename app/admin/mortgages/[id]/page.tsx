@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { db, auth } from '@/lib/firebase';
 import { StatusBadge } from '@/components/shared/status-badge';
+import { useAuth } from '@/lib/auth';
 import { ValidationWarningDialog } from '@/components/shared/validation-warning-dialog';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -118,6 +119,8 @@ function stageColor(s: string): string {
 const PROCESSING_FEE = 500000;
 
 export default function MortgageDetailPage() {
+  const { can } = useAuth();
+  const canManage = can('mortgages.manage');
   const { id } = useParams<{ id: string }>();
   const [app, setApp] = useState<MortgageApp | null>(null);
   const [loading, setLoading] = useState(true);
@@ -537,7 +540,7 @@ export default function MortgageDetailPage() {
                 <Button
                   className="w-full bg-amber-600 hover:bg-amber-700"
                   onClick={() => setShowConfirm(true)}
-                  disabled={processing || !selectedNextStage}
+                  disabled={processing || !canManage || !selectedNextStage}
                 >
                   <ArrowRight className="h-4 w-4 mr-2" />
                   Advance

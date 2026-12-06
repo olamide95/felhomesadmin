@@ -1,232 +1,226 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  collection, onSnapshot, orderBy, query, doc,
-  addDoc, updateDoc, serverTimestamp, Timestamp,
+  addDoc, collection, doc, increment, limit, onSnapshot, orderBy, query, serverTimestamp, updateDoc,
 } from 'firebase/firestore';
-import { MessageSquare, Send, Loader2, CheckCheck, User } from 'lucide-react';
+import { ArrowLeft, CheckCheck, FileText, MessageSquare, Search, Send } from 'lucide-react';
 import { toast } from 'sonner';
 import { db } from '@/lib/firebase';
-import { Paths, formatDateTime } from '@/lib/constants';
 import { PageHeader } from '@/components/shared/page-header';
 import { EmptyState } from '@/components/shared/empty-state';
-import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
+import { useFirestoreQuery } from '@/hooks/use-firestore-query';
 import { useAuth } from '@/lib/auth';
+import { ago, dateTime, toDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
+/** Mirrors lib/services/support_repository.dart in the app. */
 interface Thread {
   id: string;
-  uid: string;
+  uid?: string;
   userFullName?: string;
   userEmail?: string;
-  lastMessage?: string;
-  lastMessageAt?: { seconds: number };
-  unreadByAdmin?: boolean;
-  status?: string;
-  createdAt?: { seconds: number };
+  lastMessageBody?: string;
+  lastMessageAt?: any;
+  lastMessageSender?: 'user' | 'admin';
+  adminUnreadCount?: number;
+  userUnreadCount?: number;
+  status?: 'open' | 'closed';
 }
-
 interface Message {
   id: string;
-  text: string;
-  senderRole: 'user' | 'admin';
-  senderName?: string;
-  createdAt?: { seconds: number };
+  sender: 'user' | 'admin';
+  body?: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  attachmentType?: string;
+  adminName?: string;
+  createdAt?: any;
 }
 
 export default function SupportPage() {
-  const { adminUser } = useAuth();
-  const [threads, setThreads] = useState<Thread[]>([]);
-  const [selected, setSelected] = useState<Thread | null>(null);
+  const { adminUser, can } = useAuth();
+  const canReply = can('support.reply');
+  const threads = useFirestoreQuery<Thread>('support_threads', [orderBy('lastMessageAt', 'desc'), limit(300)]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<'open' | 'unread' | 'closed' | 'all'>('open');
+  const [q, setQ] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
+  const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [reply, setReply] = useState('');
   const [sending, setSending] = useState(false);
-  const [loading, setLoading] = useState(true);
   const bottomRef = useRef<HTMLDivElement>(null);
 
+  const list = useMemo(() => threads.docs.filter((t) => {
+    const unread = (t.adminUnreadCount ?? 0) > 0;
+    if (filter === 'unread' && !unread) return false;
+    if (filter === 'open' && t.status === 'closed') return false;
+    if (filter === 'closed' && t.status !== 'closed') return false;
+    const term = q.trim().toLowerCase();
+    return !term || `${t.userFullName} ${t.userEmail} ${t.lastMessageBody}`.toLowerCase().includes(term);
+  }), [threads.docs, filter, q]);
+  const selected = threads.docs.find((t) => t.id === selectedId) ?? null;
+  const unreadTotal = threads.docs.filter((t) => (t.adminUnreadCount ?? 0) > 0).length;
+
   useEffect(() => {
+    if (!selectedId) return;
+    setLoadingMsgs(true);
     const unsub = onSnapshot(
-      query(collection(db, Paths.supportThreads), orderBy('lastMessageAt', 'desc')),
-      snap => {
-        setThreads(snap.docs.map(d => ({ id: d.id, ...d.data() } as Thread)));
-        setLoading(false);
-      }
+      query(collection(db, 'support_threads', selectedId, 'messages'), orderBy('createdAt', 'asc'), limit(500)),
+      (snap) => {
+        setMessages(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Message));
+        setLoadingMsgs(false);
+        requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ block: 'end' }));
+      },
+      () => setLoadingMsgs(false),
     );
+    if (canReply) updateDoc(doc(db, 'support_threads', selectedId), { adminUnreadCount: 0 }).catch(() => undefined);
     return () => unsub();
-  }, []);
+  }, [selectedId, canReply]);
 
-  useEffect(() => {
-    if (!selected) return;
-    const unsub = onSnapshot(
-      query(collection(db, Paths.supportThreads, selected.id, 'messages'), orderBy('createdAt', 'asc')),
-      snap => {
-        setMessages(snap.docs.map(d => ({ id: d.id, ...d.data() } as Message)));
-        setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 100);
-      }
-    );
-    // Mark as read
-    updateDoc(doc(db, Paths.supportThreads, selected.id), { unreadByAdmin: false }).catch(() => {});
-    return () => unsub();
-  }, [selected?.id]);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
-
-  async function sendReply() {
-    if (!reply.trim() || !selected) return;
+  async function send() {
+    const body = reply.trim();
+    if (!body || !selected || !canReply) return;
     setSending(true);
     try {
-      const text = reply.trim();
-      setReply('');
-      await addDoc(collection(db, Paths.supportThreads, selected.id, 'messages'), {
-        text,
-        senderRole: 'admin',
-        senderName: adminUser?.displayName ?? adminUser?.email ?? 'Support',
+      await addDoc(collection(db, 'support_threads', selected.id, 'messages'), {
+        sender: 'admin',
+        body,
+        adminUid: adminUser?.uid ?? null,
+        adminName: adminUser?.displayName ?? 'Felhomes Support',
         createdAt: serverTimestamp(),
       });
-      await updateDoc(doc(db, Paths.supportThreads, selected.id), {
-        lastMessage: text,
+      await updateDoc(doc(db, 'support_threads', selected.id), {
+        lastMessageBody: body.length > 140 ? `${body.slice(0, 137)}...` : body,
         lastMessageAt: serverTimestamp(),
-        unreadByUser: true,
-        unreadByAdmin: false,
+        lastMessageSender: 'admin',
+        userUnreadCount: increment(1),
+        adminUnreadCount: 0,
+        status: 'open',
       });
+      setReply('');
     } catch (e: any) {
-      toast.error(e.message ?? 'Failed to send');
+      toast.error(e.message ?? 'Couldn’t send');
     } finally {
       setSending(false);
     }
   }
 
-  const unreadCount = threads.filter(t => t.unreadByAdmin).length;
+  async function setStatus(status: 'open' | 'closed') {
+    if (!selected) return;
+    try {
+      await updateDoc(doc(db, 'support_threads', selected.id), { status });
+      toast.success(status === 'closed' ? 'Marked resolved' : 'Reopened');
+    } catch (e: any) { toast.error(e.message); }
+  }
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Support Chat"
-        description={`${threads.length} thread${threads.length !== 1 ? 's' : ''}${unreadCount > 0 ? ` · ${unreadCount} unread` : ''}`}
-      />
-
-      <div className="grid gap-4 lg:grid-cols-3 h-[calc(100vh-200px)] min-h-[500px]">
+    <div className="space-y-4">
+      <PageHeader title="Support inbox" description="Conversations from the Help screen in the app. Replies reach the member instantly with a push notification." />
+      <div className="grid h-[calc(100vh-15rem)] min-h-[520px] overflow-hidden rounded-xl border bg-card shadow-soft lg:grid-cols-[340px_1fr]">
         {/* Thread list */}
-        <Card className="lg:col-span-1 overflow-hidden flex flex-col">
-          <div className="p-3 border-b border-slate-100 shrink-0">
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide">Conversations</p>
+        <div className={cn('flex min-h-0 flex-col border-r', selected && 'hidden lg:flex')}>
+          <div className="space-y-2 border-b p-3">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search conversations" className="pl-9" />
+            </div>
+            <div className="flex gap-1">
+              {(['open', 'unread', 'closed', 'all'] as const).map((f) => (
+                <button key={f} onClick={() => setFilter(f)} className={cn('rounded-md px-2.5 py-1 text-xs font-semibold', filter === f ? 'bg-navy text-white' : 'text-muted-foreground hover:bg-secondary')}>
+                  {f === 'open' ? 'Open' : f === 'unread' ? `Unread${unreadTotal ? ` (${unreadTotal})` : ''}` : f === 'closed' ? 'Resolved' : 'All'}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="flex-1 overflow-y-auto">
-            {loading ? (
-              <div className="flex justify-center py-8">
-                <Loader2 className="h-5 w-5 animate-spin text-slate-400" />
-              </div>
-            ) : threads.length === 0 ? (
-              <div className="p-4">
-                <EmptyState icon={MessageSquare} title="No conversations" message="User messages will appear here." />
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-50">
-                {threads.map(t => (
-                  <button key={t.id} onClick={() => setSelected(t)}
-                    className={cn('w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors',
-                      selected?.id === t.id && 'bg-[#C89B3C]/5 border-r-2 border-[#C89B3C]')}>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <div className="h-8 w-8 rounded-full bg-[#C89B3C]/10 flex items-center justify-center shrink-0 text-xs font-bold text-[#C89B3C]">
-                          {(t.userFullName ?? t.userEmail ?? 'U').slice(0, 2).toUpperCase()}
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-slate-800 truncate">{t.userFullName ?? t.userEmail ?? t.uid.slice(0, 12)}</p>
-                          <p className="text-[10px] text-slate-400 truncate">{t.lastMessage ?? '—'}</p>
-                        </div>
-                      </div>
-                      <div className="shrink-0 flex flex-col items-end gap-1">
-                        <p className="text-[9px] text-slate-300">{formatDateTime(t.lastMessageAt)}</p>
-                        {t.unreadByAdmin && (
-                          <div className="h-2 w-2 rounded-full bg-[#C89B3C]" />
-                        )}
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
+          <div className="scrollbar-thin flex-1 overflow-y-auto">
+            {threads.loading ? (
+              <div className="space-y-3 p-3">{Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
+            ) : list.length === 0 ? (
+              <p className="p-8 text-center text-sm text-muted-foreground">No conversations.</p>
+            ) : list.map((t) => {
+              const unread = (t.adminUnreadCount ?? 0) > 0;
+              return (
+                <button key={t.id} onClick={() => setSelectedId(t.id)} className={cn('flex w-full gap-3 border-b px-3 py-3 text-left transition-colors hover:bg-secondary/50', selectedId === t.id && 'bg-gold-soft/50')}>
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-navy-soft text-xs font-bold text-navy">{(t.userFullName ?? t.userEmail ?? '?').slice(0, 2).toUpperCase()}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2">
+                      <span className={cn('truncate text-sm', unread ? 'font-bold' : 'font-medium')}>{t.userFullName || t.userEmail || 'Member'}</span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">{ago(t.lastMessageAt)}</span>
+                    </span>
+                    <span className="flex items-center gap-2">
+                      <span className={cn('truncate text-xs', unread ? 'text-foreground' : 'text-muted-foreground')}>
+                        {t.lastMessageSender === 'admin' && <CheckCheck className="mr-1 inline h-3 w-3" />}{t.lastMessageBody}
+                      </span>
+                      {unread && <span className="ml-auto min-w-[18px] shrink-0 rounded-full bg-gold px-1.5 text-center text-[10px] font-bold text-navy-ink">{t.adminUnreadCount}</span>}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
-        </Card>
+        </div>
 
-        {/* Message pane */}
-        <Card className="lg:col-span-2 overflow-hidden flex flex-col">
+        {/* Conversation */}
+        <div className={cn('flex min-h-0 flex-col', !selected && 'hidden lg:flex')}>
           {!selected ? (
-            <CardContent className="flex-1 flex items-center justify-center">
-              <div className="text-center">
-                <MessageSquare className="h-10 w-10 text-slate-200 mx-auto mb-3" />
-                <p className="text-sm text-slate-400">Select a conversation to view messages</p>
-              </div>
-            </CardContent>
+            <div className="flex flex-1 items-center justify-center"><EmptyState icon={MessageSquare} title="Pick a conversation" message="Choose a member on the left to read and reply." /></div>
           ) : (
             <>
-              {/* Thread header */}
-              <div className="border-b border-slate-100 px-4 py-3 shrink-0">
-                <div className="flex items-center gap-2">
-                  <div className="h-8 w-8 rounded-full bg-[#C89B3C]/10 flex items-center justify-center text-xs font-bold text-[#C89B3C]">
-                    {(selected.userFullName ?? selected.userEmail ?? 'U').slice(0, 2).toUpperCase()}
-                  </div>
-                  <div>
-                    <p className="text-sm font-semibold text-slate-800">{selected.userFullName ?? 'User'}</p>
-                    <p className="text-xs text-slate-400">{selected.userEmail} · {selected.uid.slice(0, 10)}…</p>
-                  </div>
+              <div className="flex items-center gap-3 border-b px-4 py-3">
+                <button onClick={() => setSelectedId(null)} className="rounded-md p-1 hover:bg-secondary lg:hidden" aria-label="Back"><ArrowLeft className="h-4 w-4" /></button>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-semibold">{selected.userFullName || 'Member'}</p>
+                  <p className="truncate text-xs text-muted-foreground">{selected.userEmail}</p>
                 </div>
+                {selected.status === 'closed' ? <Badge variant="secondary">Resolved</Badge> : <Badge variant="success">Open</Badge>}
+                {canReply && (selected.status === 'closed'
+                  ? <Button size="sm" variant="outline" onClick={() => setStatus('open')}>Reopen</Button>
+                  : <Button size="sm" variant="outline" onClick={() => setStatus('closed')}><CheckCheck /> Resolve</Button>)}
               </div>
-
-              {/* Messages */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-3">
-                {messages.length === 0 && (
-                  <p className="text-center text-sm text-slate-300 py-8">No messages yet</p>
-                )}
-                {messages.map(m => (
-                  <div key={m.id} className={cn('flex', m.senderRole === 'admin' ? 'justify-end' : 'justify-start')}>
-                    <div className={cn('max-w-[75%] rounded-2xl px-3.5 py-2.5',
-                      m.senderRole === 'admin'
-                        ? 'bg-[#C89B3C] text-white rounded-tr-sm'
-                        : 'bg-slate-100 text-slate-800 rounded-tl-sm')}>
-                      {m.senderRole === 'admin' && (
-                        <p className="text-[9px] font-semibold opacity-70 mb-0.5">{m.senderName ?? 'Support'}</p>
-                      )}
-                      <p className="text-sm leading-relaxed">{m.text}</p>
-                      <p className={cn('text-[9px] mt-1', m.senderRole === 'admin' ? 'text-white/60 text-right' : 'text-slate-400')}>
-                        {formatDateTime(m.createdAt)}
-                      </p>
+              <div className="scrollbar-thin flex-1 space-y-3 overflow-y-auto bg-background/60 p-4">
+                {loadingMsgs ? <Skeleton className="h-24 w-2/3" /> : messages.map((m) => {
+                  const mine = m.sender === 'admin';
+                  return (
+                    <div key={m.id} className={cn('flex', mine ? 'justify-end' : 'justify-start')}>
+                      <div className={cn('max-w-[78%] rounded-2xl px-3.5 py-2 text-sm shadow-sm', mine ? 'rounded-br-md bg-navy text-white' : 'rounded-bl-md border bg-card')}>
+                        {m.attachmentUrl && (m.attachmentType === 'image'
+                          // eslint-disable-next-line @next/next/no-img-element
+                          ? <a href={m.attachmentUrl} target="_blank" rel="noreferrer"><img src={m.attachmentUrl} alt="" className="mb-1.5 max-h-60 rounded-lg" /></a>
+                          : <a href={m.attachmentUrl} target="_blank" rel="noreferrer" className={cn('mb-1.5 flex items-center gap-1.5 underline', mine ? 'text-white' : 'text-primary')}><FileText className="h-4 w-4" />{m.attachmentName ?? 'Attachment'}</a>)}
+                        {m.body && <p className="whitespace-pre-wrap break-words">{m.body}</p>}
+                        <p className={cn('mt-1 text-[10.5px]', mine ? 'text-white/60' : 'text-muted-foreground')} title={dateTime(m.createdAt)}>
+                          {mine && m.adminName ? `${m.adminName} · ` : ''}{toDate(m.createdAt)?.toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' }) ?? 'sending…'}
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
                 <div ref={bottomRef} />
               </div>
-
-              {/* Reply box */}
-              <div className="border-t border-slate-100 p-3 shrink-0">
-                <div className="flex gap-2">
-                  <Textarea
-                    value={reply}
-                    onChange={e => setReply(e.target.value)}
-                    placeholder="Type your reply…"
-                    rows={2}
-                    className="resize-none text-sm"
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendReply(); }
-                    }}
-                  />
-                  <Button onClick={sendReply} disabled={sending || !reply.trim()}
-                    className="self-end bg-[#C89B3C] hover:bg-[#b08832] text-white px-3">
-                    {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                  </Button>
-                </div>
-                <p className="mt-1 text-[10px] text-slate-400">Enter to send · Shift+Enter for new line</p>
+              <div className="border-t p-3">
+                {canReply ? (
+                  <div className="flex items-end gap-2">
+                    <Textarea
+                      value={reply}
+                      onChange={(e) => setReply(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
+                      placeholder="Write a reply… (Enter to send, Shift+Enter for a new line)"
+                      className="min-h-[44px] resize-none"
+                      rows={2}
+                    />
+                    <Button onClick={send} loading={sending} disabled={!reply.trim()} size="icon" className="h-11 w-11 shrink-0" aria-label="Send">{!sending && <Send />}</Button>
+                  </div>
+                ) : <p className="text-center text-xs text-muted-foreground">Your role can read but not reply.</p>}
               </div>
             </>
           )}
-        </Card>
+        </div>
       </div>
     </div>
   );

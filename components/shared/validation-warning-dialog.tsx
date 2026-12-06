@@ -1,11 +1,9 @@
 'use client';
 
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel,
-  AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
-  AlertDialogHeader, AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
-import { Loader2, TriangleAlert } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { TriangleAlert, ShieldCheck } from 'lucide-react';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
 interface Props {
@@ -15,40 +13,48 @@ interface Props {
   description: string;
   confirmLabel?: string;
   cancelLabel?: string;
-  confirmVariant?: 'default' | 'destructive';
+  confirmVariant?: 'default' | 'destructive' | 'success';
   onConfirm: () => void | Promise<void>;
   loading?: boolean;
+  children?: ReactNode;
+  confirmDisabled?: boolean;
 }
 
+/** Confirmation before an irreversible action. Optional children for inputs (reason, reference…). */
 export function ValidationWarningDialog({
-  open, onOpenChange, title, description,
-  confirmLabel = 'Confirm', cancelLabel = 'Cancel',
-  confirmVariant = 'default', onConfirm, loading = false,
+  open, onOpenChange, title, description, confirmLabel = 'Confirm', cancelLabel = 'Cancel',
+  confirmVariant = 'default', onConfirm, loading = false, children, confirmDisabled,
 }: Props) {
+  const danger = confirmVariant === 'destructive';
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <div className="flex items-center gap-3">
+    <Dialog open={open} onOpenChange={(o) => !loading && onOpenChange(o)}>
+      <DialogContent hideClose={loading} onEscapeKeyDown={(e) => loading && e.preventDefault()} onInteractOutside={(e) => loading && e.preventDefault()}>
+        <DialogHeader>
+          <div className="flex items-start gap-3">
             <div className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-full',
-              confirmVariant === 'destructive' ? 'bg-red-100 text-red-600' : 'bg-amber-100 text-amber-600')}>
-              <TriangleAlert className="h-5 w-5" />
+              danger ? 'bg-destructive/10 text-destructive' : 'bg-gold-soft text-gold-dark')}>
+              {danger ? <TriangleAlert className="h-5 w-5" /> : <ShieldCheck className="h-5 w-5" />}
             </div>
-            <AlertDialogTitle className="text-left">{title}</AlertDialogTitle>
+            <div className="space-y-1 pt-0.5">
+              <DialogTitle>{title}</DialogTitle>
+              <DialogDescription>{description}</DialogDescription>
+            </div>
           </div>
-          <AlertDialogDescription className="pl-[52px] text-left">{description}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={loading}>{cancelLabel}</AlertDialogCancel>
-          <AlertDialogAction disabled={loading}
-            onClick={async (e) => { e.preventDefault(); await onConfirm(); }}
-            className={cn('min-w-[100px]', confirmVariant === 'destructive'
-              ? 'bg-red-600 hover:bg-red-700 text-white'
-              : 'bg-[#C89B3C] hover:bg-[#b08832] text-white')}>
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : confirmLabel}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+        </DialogHeader>
+        {children && <div className="space-y-3">{children}</div>}
+        <DialogFooter>
+          <Button variant="outline" disabled={loading} onClick={() => onOpenChange(false)}>{cancelLabel}</Button>
+          <Button
+            variant={danger ? 'destructive' : confirmVariant === 'success' ? 'success' : 'default'}
+            loading={loading}
+            disabled={confirmDisabled}
+            onClick={() => onConfirm()}
+            className="min-w-[110px]"
+          >
+            {confirmLabel}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
