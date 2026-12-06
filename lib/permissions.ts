@@ -19,7 +19,7 @@ export const PERMISSIONS = {
   "users.manage": "Edit, suspend or reinstate members",
   // Real estate & lending
   "properties.view": "See property listings",
-  "properties.moderate": "Approve or reject listings",
+  "properties.moderate": "Add, edit, approve or reject property listings",
   "iou.view": "See IOU applications",
   "iou.manage": "Approve, reject and disburse IOUs",
   "rto.view": "See rent-to-own applications",
@@ -27,7 +27,7 @@ export const PERMISSIONS = {
   "mortgages.view": "See mortgage applications",
   "mortgages.manage": "Advance mortgage stages",
   "investments.view": "See investments, build, JV and land",
-  "investments.manage": "Create and manage investments, build, JV and land",
+  "investments.manage": "Add and manage investments, build projects, land and JV",
   // Marketplace
   "vendors.view": "See vendors and applications",
   "vendors.review": "Approve or reject vendor applications",

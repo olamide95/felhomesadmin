@@ -1,132 +1,67 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { collection, onSnapshot, orderBy, query, where, doc, updateDoc, serverTimestamp } from 'firebase/firestore';
-import { TrendingUp, Search, Loader2, Plus } from 'lucide-react';
-import { toast } from 'sonner';
-import { db } from '@/lib/firebase';
-import { Paths, formatCompactNaira, formatDate } from '@/lib/constants';
-import { PageHeader } from '@/components/shared/page-header';
-import { EmptyState } from '@/components/shared/empty-state';
-import { StatusBadge } from '@/components/shared/status-badge';
-import { Card, CardContent } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Badge } from '@/components/ui/badge';
+import { CheckCircle2, Lock, RotateCcw, Trash2, TrendingUp } from 'lucide-react';
+import { ListingManager, type ListingConfig } from '@/components/listings/listing-manager';
+import { naira, date } from '@/lib/format';
 
-interface Investment {
-  id: string;
-  title?: string;
-  description?: string;
-  targetAmount?: number;
-  raisedAmount?: number;
-  returnRate?: number;
-  durationMonths?: number;
-  status?: string;
-  participantCount?: number;
-  createdAt?: { seconds: number };
-  closingDate?: { seconds: number };
-}
+const pct = (r: any) => (r.targetAmount ? Math.min(100, Math.round(((r.raisedAmount ?? 0) / r.targetAmount) * 100)) : 0);
+
+const config: ListingConfig = {
+  collection: 'investments',
+  title: 'Investments',
+  description: 'Investment opportunities members can buy units in from the app.',
+  icon: TrendingUp,
+  noun: 'Investment',
+  managePerm: 'investments.manage',
+  uploadFolder: 'admin_uploads/investments',
+  fields: [
+    { key: 'imageUrls', label: 'Photos', type: 'images', required: true },
+    { key: 'title', label: 'Title', type: 'text', required: true, placeholder: 'e.g. Ibeju-Lekki Estate Phase 2' },
+    { key: 'location', label: 'Location', type: 'text', required: true },
+    { key: 'targetAmount', label: 'Target amount', type: 'money', required: true, min: 1 },
+    { key: 'minimumUnit', label: 'Minimum investment', type: 'money', required: true, min: 1, hint: 'Smallest amount one member can invest.' },
+    { key: 'projectedRoi', label: 'Projected return', type: 'percent', required: true },
+    { key: 'durationMonths', label: 'Duration (months)', type: 'int', required: true, min: 1 },
+    { key: 'description', label: 'Description', type: 'textarea', required: true },
+  ],
+  tabs: [
+    { value: 'active', label: 'Open', filter: (r) => r.status === 'active' },
+    { value: 'closed', label: 'Closed', filter: (r) => r.status === 'closed' },
+    { value: 'completed', label: 'Completed', filter: (r) => r.status === 'completed' },
+    { value: 'all', label: 'All', filter: () => true },
+  ],
+  defaultTab: 'active',
+  subtitle: (r) => `${r.location ?? '—'} · ${r.durationMonths ?? '—'} months · ${r.projectedRoi ?? r.returnRate ?? '—'}% return`,
+  status: (r) => r.status ?? 'draft',
+  columns: [
+    {
+      key: 'raised', header: 'Raised', sortValue: pct,
+      cell: (r) => (
+        <div className="min-w-[140px]">
+          <div className="flex justify-between text-xs"><span className="font-semibold">{naira(r.raisedAmount ?? 0)}</span><span className="text-muted-foreground">{pct(r)}%</span></div>
+          <div className="mt-1 h-1.5 rounded-full bg-secondary"><div className="h-full rounded-full bg-gold" style={{ width: `${pct(r)}%` }} /></div>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">of {naira(r.targetAmount)}</p>
+        </div>
+      ),
+    },
+    { key: 'min', header: 'Minimum', align: 'right', hideBelow: 'md', cell: (r) => naira(r.minimumUnit) },
+    { key: 'date', header: 'Added', hideBelow: 'lg', sortValue: (r) => r.createdAt?.seconds ?? 0, cell: (r) => <span className="text-xs text-muted-foreground">{date(r.createdAt)}</span> },
+  ],
+  onCreate: () => ({ status: 'active', raisedAmount: 0, investorCount: 0 }),
+  actions: [
+    { label: 'Close to new investors', icon: Lock, show: (r) => r.status === 'active', done: 'Closed — no new investments',
+      confirm: { title: (r) => `Close “${r.title}”?`, description: 'Members can no longer invest. Existing investments are unaffected.', label: 'Close' },
+      patch: () => ({ status: 'closed' }) },
+    { label: 'Reopen', icon: RotateCcw, show: (r) => r.status === 'closed' || r.status === 'draft', done: 'Open to investors again', patch: () => ({ status: 'active' }) },
+    { label: 'Mark completed', icon: CheckCircle2, show: (r) => r.status === 'active' || r.status === 'closed', done: 'Marked completed',
+      confirm: { title: (r) => `Mark “${r.title}” completed?`, description: 'Use this once the project has finished.', label: 'Mark completed' },
+      patch: () => ({ status: 'completed' }) },
+    { label: 'Delete', icon: Trash2, destructive: true, remove: true, show: (r) => !(r.raisedAmount > 0), done: 'Investment deleted',
+      confirm: { title: (r) => `Delete “${r.title}”?`, description: 'Only possible before anyone has invested.', label: 'Delete' } },
+  ],
+  search: (r) => `${r.title} ${r.location}`,
+};
 
 export default function InvestmentsPage() {
-  const [items, setItems] = useState<Investment[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [search, setSearch] = useState('');
-
-  useEffect(() => {
-    const constraints: any[] = [orderBy('createdAt', 'desc')];
-    if (statusFilter !== 'all') constraints.unshift(where('status', '==', statusFilter));
-    const unsub = onSnapshot(
-      query(collection(db, Paths.investments), ...constraints),
-      snap => { setItems(snap.docs.map(d => ({ id: d.id, ...d.data() } as Investment))); setLoading(false); },
-      err => { toast.error(err.message); setLoading(false); }
-    );
-    return () => unsub();
-  }, [statusFilter]);
-
-  const filtered = useMemo(() => {
-    if (!search.trim()) return items;
-    const q = search.toLowerCase();
-    return items.filter(i => (i.title ?? '').toLowerCase().includes(q));
-  }, [items, search]);
-
-  function progressPct(item: Investment) {
-    if (!item.targetAmount || !item.raisedAmount) return 0;
-    return Math.min(Math.round((item.raisedAmount / item.targetAmount) * 100), 100);
-  }
-
-  return (
-    <div className="space-y-6">
-      <PageHeader title="Investments" description={`${items.length} investment plan${items.length !== 1 ? 's' : ''}`} />
-
-      <div className="flex flex-col gap-3 sm:flex-row">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-          <Input placeholder="Search by title…" value={search} onChange={e => setSearch(e.target.value)} className="pl-9" />
-        </div>
-        <Select value={statusFilter} onValueChange={(v) => { if (v !== null) setStatusFilter(v) }}>
-          <SelectTrigger className="w-full sm:w-[160px]"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All</SelectItem>
-            <SelectItem value="active">Active</SelectItem>
-            <SelectItem value="fundraising">Fundraising</SelectItem>
-            <SelectItem value="completed">Completed</SelectItem>
-            <SelectItem value="draft">Draft</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-
-      <Card>
-        <CardContent className="p-0">
-          {loading ? (
-            <div className="flex justify-center py-16"><Loader2 className="h-5 w-5 animate-spin text-slate-400" /></div>
-          ) : filtered.length === 0 ? (
-            <div className="p-8"><EmptyState icon={TrendingUp} title="No investments found" message="Create your first investment plan." /></div>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Plan</TableHead>
-                  <TableHead className="text-right">Target</TableHead>
-                  <TableHead className="text-right">Raised</TableHead>
-                  <TableHead>Progress</TableHead>
-                  <TableHead>Return</TableHead>
-                  <TableHead>Participants</TableHead>
-                  <TableHead>Closes</TableHead>
-                  <TableHead>Status</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filtered.map(item => (
-                  <TableRow key={item.id} className="hover:bg-muted/40">
-                    <TableCell>
-                      <p className="text-sm font-semibold text-slate-800">{item.title ?? '—'}</p>
-                      <p className="text-xs text-slate-400">{item.durationMonths ?? '—'} months</p>
-                    </TableCell>
-                    <TableCell className="text-right text-sm font-semibold">{formatCompactNaira(item.targetAmount)}</TableCell>
-                    <TableCell className="text-right text-sm">{formatCompactNaira(item.raisedAmount)}</TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-2">
-                        <div className="h-1.5 w-20 rounded-full bg-slate-100">
-                          <div className="h-full rounded-full bg-[#C49A2E]" style={{ width: `${progressPct(item)}%` }} />
-                        </div>
-                        <span className="text-xs text-slate-500">{progressPct(item)}%</span>
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-sm text-green-700 font-semibold">{item.returnRate ?? '—'}%</TableCell>
-                    <TableCell className="text-sm">{item.participantCount ?? 0}</TableCell>
-                    <TableCell className="text-xs text-slate-500">{formatDate(item.closingDate)}</TableCell>
-                    <TableCell><StatusBadge status={item.status} /></TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  );
+  return <ListingManager config={config} />;
 }
